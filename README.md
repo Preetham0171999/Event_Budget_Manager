@@ -8,10 +8,10 @@ Plans are stored in the current browser using local storage. When Supabase is co
 
 Requirements: Node.js and npm.
 
-### Enable cloud profiles
+### Enable cloud profiles and saved plans
 
 1. Create a Supabase project.
-2. Run [`supabase/migrations/20261223000000_create_user_budget_plans.sql`](./supabase/migrations/20261223000000_create_user_budget_plans.sql) in the Supabase SQL Editor. Its row-level security policies restrict each account to its own plan.
+2. In the Supabase SQL Editor, run `20261223000000_create_user_budget_plans.sql` if it has not already been applied, then run `20261224000000_create_saved_budget_plans.sql` and `20261224100000_create_saved_planner_plans.sql`. The second migration preserves existing event plans as saved snapshots; the third adds protected cloud snapshots for trip and monthly plans.
 3. Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from the project API settings. Use the publishable/anon key only; never put a `service_role` or secret key in this browser app.
 4. In Supabase Auth URL configuration, allow the local app URL (for example `http://localhost:5173`) and the deployed app URL. Email confirmation behavior is controlled by the Supabase project’s Auth settings.
 5. Restart the Vite server after changing `.env.local`.
@@ -30,9 +30,14 @@ npm run build
 ## Current scope
 
 - Responsive web-first interface built with React, TypeScript, and Vite.
+- Planner selection page for event, trip, and monthly budget planning.
 - Selectable event categories with editable planned amounts.
+- Trip planner with destination, dates, travelers, budget categories, and per-traveler estimates.
+- Monthly planner with take-home income, planned categories, savings, and remaining amount.
+- Add and name custom categories in event, trip, and monthly plans.
 - Overall budget, planned total, remaining/over-budget calculation, and visualization.
 - Currency selection for INR, USD, and GBP.
 - Clear an individual planned amount or start a fresh plan while keeping the selected event and currency.
 - Save a print-ready budget report as PDF or share a structured budget through the user's email app.
-- Browser local storage for guests; optional Supabase email/password profiles for cross-device sync.
+- Save named snapshots of plans, open and edit them, duplicate or rename them, and delete snapshots no longer needed.
+- Browser local storage for guests; optional Supabase email/password profiles for cross-device sync of event plans and trip/monthly snapshots.

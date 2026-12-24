@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
+import { PlannerHome, PlannerPage } from "./PlanningPages";
+import type { PlannerScreen } from "./PlanningPages";
 import { profileStorageConfigured, supabase } from "./lib/supabase";
 
 type EventType = "Wedding" | "Birthday" | "Corporate" | "Other";
@@ -28,8 +30,29 @@ type Plan = {
   customCategories: CustomCategory[];
 };
 
+type SavedPlan = {
+  id: string;
+  name: string;
+  plan: Plan;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type SavedPlanRow = {
+  id: string;
+  name: string;
+  plan: Plan;
+  created_at: string;
+  updated_at: string;
+};
+
 const STORAGE_KEY = "gatherwell.event-budget-plan";
 const PROFILE_TABLE = "user_budget_plans";
+const SAVED_PLANS_TABLE = "saved_budget_plans";
+
+function savedPlansStorageKeyForUser(userId?: string): string {
+  return `${STORAGE_KEY}:saved-plans${userId ? `:${userId}` : ""}`;
+}
 
 function createDefaultPlan(): Plan {
   return {
@@ -126,6 +149,52 @@ function isPlan(value: unknown): value is Plan {
   );
 }
 
+function isSavedPlan(value: unknown): value is SavedPlan {
+  if (!value || typeof value !== "object") return false;
+  const savedPlan = value as Partial<SavedPlan>;
+  return (
+    typeof savedPlan.id === "string" &&
+    typeof savedPlan.name === "string" &&
+    isPlan(savedPlan.plan) &&
+    typeof savedPlan.createdAt === "string" &&
+    typeof savedPlan.updatedAt === "string"
+  );
+}
+
+function savedPlanFromRow(value: unknown): SavedPlan | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Partial<SavedPlanRow>;
+  if (
+    typeof row.id !== "string" ||
+    typeof row.name !== "string" ||
+    !isPlan(row.plan) ||
+    typeof row.created_at !== "string" ||
+    typeof row.updated_at !== "string"
+  ) {
+    return null;
+  }
+  return {
+    id: row.id,
+    name: row.name,
+    plan: { ...row.plan, customCategories: row.plan.customCategories ?? [] },
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function loadSavedPlans(key: string): SavedPlan[] {
+  const saved = window.localStorage.getItem(key);
+  if (!saved) return [];
+  const parsed: unknown = JSON.parse(saved);
+  if (!Array.isArray(parsed) || !parsed.every(isSavedPlan)) {
+    throw new Error("Saved plan history is not valid.");
+  }
+  return parsed.map((item) => ({
+    ...item,
+    plan: { ...item.plan, customCategories: item.plan.customCategories ?? [] },
+  }));
+}
+
 function loadSavedPlan(key: string): Plan | null {
   const saved = window.localStorage.getItem(key);
   if (!saved) return null;
@@ -146,6 +215,22 @@ function formatMoney(value: number, currency: CurrencyCode): string {
   }).format(value);
 }
 
+function formatAmountInput(value: number): string {
+  return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 20 }).format(value);
+}
+
+function restoreAmountInputCursor(input: HTMLInputElement, formattedValue: string, digitsBeforeCursor: number) {
+  requestAnimationFrame(() => {
+    let digitsSeen = 0;
+    let nextCursorPosition = 0;
+    while (nextCursorPosition < formattedValue.length && digitsSeen < digitsBeforeCursor) {
+      if (/\d/.test(formattedValue[nextCursorPosition])) digitsSeen += 1;
+      nextCursorPosition += 1;
+    }
+    input.setSelectionRange(nextCursorPosition, nextCursorPosition);
+  });
+}
+
 function App() {
   const [initialState] = useState(() => {
     try {
@@ -162,8 +247,32 @@ function App() {
       };
     }
   });
+  const [initialSavedPlans] = useState(() => {
+    try {
+      return { plans: loadSavedPlans(savedPlansStorageKeyForUser()), message: "" };
+    } catch (error) {
+      return {
+        plans: [] as SavedPlan[],
+        message: `Could not load saved plans: ${error instanceof Error ? error.message : "unknown error"}`,
+      };
+    }
+  });
   const [plan, setPlan] = useState<Plan>(initialState.plan);
+  const [activePlanner, setActivePlanner] = useState<PlannerScreen>("home");
   const [storageMessage, setStorageMessage] = useState(initialState.message);
+  const [savedPlans, setSavedPlans] = useState<SavedPlan[]>(initialSavedPlans.plans);
+  const [savedPlansReady, setSavedPlansReady] = useState(!profileStorageConfigured);
+  const [savedPlansError, setSavedPlansError] = useState(initialSavedPlans.message);
+  const [savedPlansMessage, setSavedPlansMessage] = useState("");
+  const [isSavingSavedPlan, setIsSavingSavedPlan] = useState(false);
+  const [isSavePlanDialogOpen, setIsSavePlanDialogOpen] = useState(false);
+  const [newSavedPlanName, setNewSavedPlanName] = useState("");
+  const [savePlanNameError, setSavePlanNameError] = useState("");
+  const [isUpdatingSavedPlan, setIsUpdatingSavedPlan] = useState(false);
+  const [editingSavedPlanId, setEditingSavedPlanId] = useState<string | null>(null);
+  const [planBeforeSavedPlanEdit, setPlanBeforeSavedPlanEdit] = useState<Plan | null>(null);
+  const [renamingSavedPlanId, setRenamingSavedPlanId] = useState<string | null>(null);
+  const [editingSavedPlanName, setEditingSavedPlanName] = useState("");
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(!profileStorageConfigured);
   const [profileReady, setProfileReady] = useState(!profileStorageConfigured);
@@ -186,6 +295,12 @@ function App() {
       const nextUserId = nextUser?.id ?? null;
       if (nextUserId !== activeProfileUserId.current) {
         activeProfileUserId.current = nextUserId;
+        setSavedPlans([]);
+        setSavedPlansReady(false);
+        setSavedPlansError("");
+        setEditingSavedPlanId(null);
+        setPlanBeforeSavedPlanEdit(null);
+        setRenamingSavedPlanId(null);
         if (nextUser) {
           signedInBefore.current = true;
         } else if (signedInBefore.current) {
@@ -295,6 +410,119 @@ function App() {
   }, [authReady, user?.id]);
 
   useEffect(() => {
+    if (!authReady) return;
+
+    let active = true;
+    const cacheKey = savedPlansStorageKeyForUser(user?.id);
+    let cachedPlans: SavedPlan[] = [];
+    let cacheError = "";
+    try {
+      cachedPlans = loadSavedPlans(cacheKey);
+    } catch (error) {
+      cacheError = `Could not read the saved-plan cache: ${error instanceof Error ? error.message : "unknown error"}`;
+    }
+
+    if (supabase === null || user === null) {
+      setSavedPlans(cachedPlans);
+      setSavedPlansError(cacheError);
+      setSavedPlansReady(true);
+      return () => {
+        active = false;
+      };
+    }
+
+    const client: SupabaseClient = supabase;
+    const currentUser: User = user;
+    setSavedPlansReady(false);
+    setSavedPlansError(cacheError);
+
+    async function loadProfileSavedPlans() {
+      let guestPlans: SavedPlan[] = [];
+      let guestError = "";
+      try {
+        guestPlans = loadSavedPlans(savedPlansStorageKeyForUser());
+      } catch (error) {
+        guestError = `Could not read guest saved plans: ${error instanceof Error ? error.message : "unknown error"}`;
+      }
+
+      const { data, error } = await client
+        .from(SAVED_PLANS_TABLE)
+        .select("id, name, plan, created_at, updated_at")
+        .eq("user_id", currentUser.id)
+        .order("created_at", { ascending: false });
+
+      if (!active) return;
+      if (error) {
+        setSavedPlans(cachedPlans);
+        setSavedPlansError(`Could not load saved plans: ${error.message}${cacheError ? ` ${cacheError}` : ""}`);
+        setSavedPlansReady(true);
+        return;
+      }
+
+      const remotePlans = (data ?? []).map(savedPlanFromRow);
+      if (remotePlans.some((savedPlan) => savedPlan === null)) {
+        setSavedPlans(cachedPlans);
+        setSavedPlansError("A saved plan has an invalid format. It was not overwritten.");
+        setSavedPlansReady(true);
+        return;
+      }
+
+      const validRemotePlans = remotePlans.filter((savedPlan): savedPlan is SavedPlan => savedPlan !== null);
+      const mergedPlans = new Map(validRemotePlans.map((savedPlan) => [savedPlan.id, savedPlan]));
+      for (const savedPlan of [...cachedPlans, ...guestPlans]) {
+        if (!mergedPlans.has(savedPlan.id)) mergedPlans.set(savedPlan.id, savedPlan);
+      }
+      const plansToMigrate = [...mergedPlans.values()].filter(
+        (savedPlan) => !validRemotePlans.some((remotePlan) => remotePlan.id === savedPlan.id),
+      );
+
+      if (plansToMigrate.length > 0) {
+        const { error: saveError } = await client.from(SAVED_PLANS_TABLE).insert(
+          plansToMigrate.map((savedPlan) => ({
+            id: savedPlan.id,
+            user_id: currentUser.id,
+            name: savedPlan.name,
+            plan: savedPlan.plan,
+            created_at: savedPlan.createdAt,
+            updated_at: savedPlan.updatedAt,
+          })),
+        );
+        if (!active) return;
+        if (saveError) {
+          setSavedPlans([...mergedPlans.values()].sort((first, second) => second.createdAt.localeCompare(first.createdAt)));
+          setSavedPlansError(`Could not sync saved plans to your profile: ${saveError.message}${guestError ? ` ${guestError}` : ""}`);
+          setSavedPlansReady(true);
+          return;
+        }
+      }
+
+      const syncedPlans = [...mergedPlans.values()].sort((first, second) => second.createdAt.localeCompare(first.createdAt));
+      setSavedPlans(syncedPlans);
+      try {
+        window.localStorage.setItem(cacheKey, JSON.stringify(syncedPlans));
+        if (guestPlans.length > 0) window.localStorage.removeItem(savedPlansStorageKeyForUser());
+        setSavedPlansError("");
+      } catch {
+        setSavedPlansError("Saved plans are in your profile, but the browser cache could not be updated.");
+      }
+      if (guestError) setSavedPlansError(guestError);
+      setSavedPlansReady(true);
+    }
+
+    loadProfileSavedPlans().catch((error: unknown) => {
+      if (!active) return;
+      setSavedPlans(cachedPlans);
+      setSavedPlansError(`Could not load saved plans: ${error instanceof Error ? error.message : "unknown error"}`);
+      setSavedPlansReady(true);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, user?.id]);
+
+  useEffect(() => {
+    if (editingSavedPlanId) return;
     if (user && !profileReady && !profileError) return;
     try {
       window.localStorage.setItem(storageKeyForUser(user?.id), JSON.stringify(plan));
@@ -334,7 +562,7 @@ function App() {
       active = false;
       window.clearTimeout(saveTimeout);
     };
-  }, [plan, profileError, profileReady, user?.id]);
+  }, [editingSavedPlanId, plan, profileError, profileReady, user?.id]);
 
   const categories = [
     ...categoryCatalog[plan.eventType].map((category) => ({
@@ -395,6 +623,22 @@ function App() {
     }
     return `conic-gradient(${slices.join(", ")})`;
   }, [plan.allocations, plan.totalBudget, selectedCategories, selectedTotal]);
+  const savedPlanActionsDisabled = !savedPlansReady || (user !== null && !profileReady);
+
+  if (activePlanner === "home") {
+    return <PlannerHome onSelect={setActivePlanner} />;
+  }
+  if (activePlanner === "trip" || activePlanner === "monthly") {
+    return (
+      <PlannerPage
+        kind={activePlanner}
+        onHome={() => setActivePlanner("home")}
+        authReady={authReady}
+        userId={user?.id ?? null}
+        onSignIn={() => setActivePlanner("event")}
+      />
+    );
+  }
 
   function updatePlan(patch: Partial<Plan>) {
     setPlan((current) => ({ ...current, ...patch }));
@@ -408,8 +652,31 @@ function App() {
   }
 
   function updateAllocation(categoryId: string, value: string) {
-    const amount = value === "" ? 0 : Math.max(0, Number(value));
+    const normalizedValue = value.replace(/,/g, "");
+    const amount = normalizedValue === "" ? 0 : Math.max(0, Number(normalizedValue));
     updatePlan({ allocations: { ...plan.allocations, [categoryId]: Number.isFinite(amount) ? amount : 0 } });
+  }
+
+  function handleAllocationChange(categoryId: string, input: HTMLInputElement) {
+    const cursorPosition = input.selectionStart ?? input.value.length;
+    const digitsBeforeCursor = input.value.slice(0, cursorPosition).replace(/\D/g, "").length;
+    const normalizedValue = input.value.replace(/,/g, "");
+    updateAllocation(categoryId, normalizedValue);
+
+    const amount = normalizedValue === "" ? 0 : Number(normalizedValue);
+    const formattedValue = normalizedValue === "" || !Number.isFinite(amount) ? "" : formatAmountInput(amount);
+    restoreAmountInputCursor(input, formattedValue, digitsBeforeCursor);
+  }
+
+  function handleTotalBudgetChange(input: HTMLInputElement) {
+    const cursorPosition = input.selectionStart ?? input.value.length;
+    const digitsBeforeCursor = input.value.slice(0, cursorPosition).replace(/\D/g, "").length;
+    const normalizedValue = input.value.replace(/,/g, "");
+    const amount = normalizedValue === "" ? 0 : Math.max(0, Number(normalizedValue) || 0);
+    updatePlan({ totalBudget: amount });
+
+    const formattedValue = normalizedValue === "" ? "" : formatAmountInput(amount);
+    restoreAmountInputCursor(input, formattedValue, digitsBeforeCursor);
   }
 
   function addCustomCategory() {
@@ -483,14 +750,239 @@ function App() {
     }
   }
 
+  function cacheSavedPlans(nextPlans: SavedPlan[]) {
+    setSavedPlans(nextPlans);
+    try {
+      window.localStorage.setItem(savedPlansStorageKeyForUser(user?.id), JSON.stringify(nextPlans));
+      setSavedPlansError("");
+    } catch {
+      setSavedPlansError("The saved plans could not be cached in this browser.");
+    }
+  }
+
+  function openSavePlanDialog() {
+    setNewSavedPlanName(`${plan.eventType} - ${new Date().toLocaleDateString()}`);
+    setSavePlanNameError("");
+    setIsSavePlanDialogOpen(true);
+  }
+
+  async function handleSaveCurrentPlan(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (isSavingSavedPlan || !savedPlansReady || editingSavedPlanId) return;
+    const name = newSavedPlanName.trim();
+    if (!name) {
+      setSavePlanNameError("Enter a name for this event.");
+      return;
+    }
+
+    const now = new Date();
+    const timestamp = now.toISOString();
+    const savedPlan: SavedPlan = {
+      id: crypto.randomUUID(),
+      name,
+      plan,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    setIsSavingSavedPlan(true);
+    setSavedPlansError("");
+    setSavedPlansMessage("");
+    try {
+      if (supabase && user) {
+        const { error } = await supabase.from(SAVED_PLANS_TABLE).insert({
+          id: savedPlan.id,
+          user_id: user.id,
+          name: savedPlan.name,
+          plan: savedPlan.plan,
+        });
+        if (error) throw new Error(error.message);
+      }
+      cacheSavedPlans([savedPlan, ...savedPlans]);
+      setSavedPlansMessage(user ? "Plan saved to your profile." : "Plan saved on this device.");
+      setIsSavePlanDialogOpen(false);
+    } catch (error) {
+      setSavedPlansError(`Could not save this plan: ${error instanceof Error ? error.message : "unknown error"}`);
+    } finally {
+      setIsSavingSavedPlan(false);
+    }
+  }
+
+  async function handleDuplicateSavedPlan(savedPlan: SavedPlan) {
+    if (isSavingSavedPlan || !savedPlansReady || editingSavedPlanId) return;
+    const now = new Date().toISOString();
+    const duplicate: SavedPlan = {
+      id: crypto.randomUUID(),
+      name: `${savedPlan.name} (copy)`.slice(0, 120),
+      plan: savedPlan.plan,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setIsSavingSavedPlan(true);
+    setSavedPlansError("");
+    setSavedPlansMessage("");
+    try {
+      if (supabase && user) {
+        const { error } = await supabase.from(SAVED_PLANS_TABLE).insert({
+          id: duplicate.id,
+          user_id: user.id,
+          name: duplicate.name,
+          plan: duplicate.plan,
+        });
+        if (error) throw new Error(error.message);
+      }
+      cacheSavedPlans([duplicate, ...savedPlans]);
+      setSavedPlansMessage(user ? "Plan duplicated in your profile." : "Plan duplicated on this device.");
+    } catch (error) {
+      setSavedPlansError(`Could not duplicate this plan: ${error instanceof Error ? error.message : "unknown error"}`);
+    } finally {
+      setIsSavingSavedPlan(false);
+    }
+  }
+
+  function beginRenameSavedPlan(savedPlan: SavedPlan) {
+    if (editingSavedPlanId || !savedPlansReady) return;
+    setRenamingSavedPlanId(savedPlan.id);
+    setEditingSavedPlanName(savedPlan.name);
+    setSavedPlansError("");
+  }
+
+  async function handleRenameSavedPlan(savedPlan: SavedPlan) {
+    if (editingSavedPlanId) return;
+    const name = editingSavedPlanName.trim();
+    if (!name) {
+      setSavedPlansError("Enter a name for this saved plan.");
+      return;
+    }
+    if (name.length > 120) {
+      setSavedPlansError("Saved plan names must be 120 characters or fewer.");
+      return;
+    }
+
+    const updatedAt = new Date().toISOString();
+    const renamedPlan = { ...savedPlan, name, updatedAt };
+    setIsUpdatingSavedPlan(true);
+    setSavedPlansError("");
+    try {
+      if (supabase && user) {
+        const { data, error } = await supabase
+          .from(SAVED_PLANS_TABLE)
+          .update({ name, updated_at: updatedAt })
+          .eq("id", savedPlan.id)
+          .eq("user_id", user.id)
+          .select("id")
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        if (!data) throw new Error("That saved plan was not found in your profile.");
+      }
+      cacheSavedPlans(savedPlans.map((item) => item.id === savedPlan.id ? renamedPlan : item));
+      setRenamingSavedPlanId(null);
+      setSavedPlansMessage("Saved plan renamed.");
+    } catch (error) {
+      setSavedPlansError(`Could not rename this plan: ${error instanceof Error ? error.message : "unknown error"}`);
+    } finally {
+      setIsUpdatingSavedPlan(false);
+    }
+  }
+
+  async function handleDeleteSavedPlan(savedPlan: SavedPlan) {
+    if (editingSavedPlanId) return;
+    if (!window.confirm(`Delete "${savedPlan.name}" from saved plans? This cannot be undone.`)) return;
+    setIsUpdatingSavedPlan(true);
+    setSavedPlansError("");
+    setSavedPlansMessage("");
+    try {
+      if (supabase && user) {
+        const { data, error } = await supabase
+          .from(SAVED_PLANS_TABLE)
+          .delete()
+          .eq("id", savedPlan.id)
+          .eq("user_id", user.id)
+          .select("id")
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        if (!data) throw new Error("That saved plan was not found in your profile.");
+      }
+      cacheSavedPlans(savedPlans.filter((item) => item.id !== savedPlan.id));
+      if (renamingSavedPlanId === savedPlan.id) setRenamingSavedPlanId(null);
+      setSavedPlansMessage("Saved plan deleted.");
+    } catch (error) {
+      setSavedPlansError(`Could not delete this plan: ${error instanceof Error ? error.message : "unknown error"}`);
+    } finally {
+      setIsUpdatingSavedPlan(false);
+    }
+  }
+
+  function handleEditSavedPlan(savedPlan: SavedPlan) {
+    if (editingSavedPlanId || !savedPlansReady || (user && !profileReady)) return;
+    setPlanBeforeSavedPlanEdit(plan);
+    setEditingSavedPlanId(savedPlan.id);
+    setRenamingSavedPlanId(null);
+    setPlan(savedPlan.plan);
+    setSavedPlansError("");
+    setSavedPlansMessage(`Editing "${savedPlan.name}". Save changes to update this saved plan, or cancel to keep the original.`);
+  }
+
+  function cancelEditingSavedPlan() {
+    if (!editingSavedPlanId) return;
+    if (planBeforeSavedPlanEdit) setPlan(planBeforeSavedPlanEdit);
+    setEditingSavedPlanId(null);
+    setPlanBeforeSavedPlanEdit(null);
+    setSavedPlansMessage("Edit canceled. The saved plan was not changed.");
+  }
+
+  async function handleSaveEditedPlan(savedPlan: SavedPlan) {
+    if (editingSavedPlanId !== savedPlan.id || isUpdatingSavedPlan || !savedPlansReady) return;
+    const updatedAt = new Date().toISOString();
+    const updatedSavedPlan = { ...savedPlan, plan, updatedAt };
+    setIsUpdatingSavedPlan(true);
+    setSavedPlansError("");
+    try {
+      if (supabase && user) {
+        const { data, error } = await supabase
+          .from(SAVED_PLANS_TABLE)
+          .update({ plan: updatedSavedPlan.plan, updated_at: updatedAt })
+          .eq("id", savedPlan.id)
+          .eq("user_id", user.id)
+          .select("id")
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        if (!data) throw new Error("That saved plan was not found in your profile.");
+      }
+      cacheSavedPlans(savedPlans.map((item) => item.id === savedPlan.id ? updatedSavedPlan : item));
+      if (planBeforeSavedPlanEdit) setPlan(planBeforeSavedPlanEdit);
+      setEditingSavedPlanId(null);
+      setPlanBeforeSavedPlanEdit(null);
+      setSavedPlansMessage("Saved plan updated. Your current plan has been restored.");
+    } catch (error) {
+      setSavedPlansError(`Could not update this plan: ${error instanceof Error ? error.message : "unknown error"}`);
+    } finally {
+      setIsUpdatingSavedPlan(false);
+    }
+  }
+
+  function handleOpenSavedPlan(savedPlan: SavedPlan) {
+    if (editingSavedPlanId) return;
+    updatePlan(savedPlan.plan);
+    setSavedPlansMessage(`Opened "${savedPlan.name}".`);
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
-        <a className="brand" href="#" aria-label="Event Budget Planner home">
+        <a
+          className="brand"
+          href="#"
+          aria-label="Event Budget Planner home"
+          onClick={(event) => {
+            event.preventDefault();
+            setActivePlanner("home");
+          }}
+        >
           <span className="brand-mark">e.</span>
           <span>event budget planner</span>
         </a>
         <div className="topbar-right">
+          <button className="planner-back-button" type="button" onClick={() => setActivePlanner("home")}>All planners</button>
           {user ? (
             <>
               <span className="account-email" title={user.email ?? "Signed in"}>{user.email ?? "Signed in"}</span>
@@ -498,7 +990,7 @@ function App() {
                 <span className={`status-dot ${profileError ? "attention" : ""}`} />
                 {profileError ? "Sync needs attention" : !profileReady ? "Loading profile..." : isSavingProfile ? "Saving to profile..." : "Saved to profile"}
               </span>
-              <button className="sign-out-button" type="button" onClick={handleSignOut} disabled={isAuthBusy}>Sign out</button>
+              <button className="sign-out-button" type="button" onClick={handleSignOut} disabled={isAuthBusy || editingSavedPlanId !== null}>Sign out</button>
             </>
           ) : (
             <>
@@ -544,7 +1036,7 @@ function App() {
                 <input type="password" autoComplete={authMode === "signUp" ? "new-password" : "current-password"} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} required />
               </label>
               <div className="auth-actions">
-                <button className="profile-submit" type="submit" disabled={isAuthBusy}>
+                <button className="profile-submit" type="submit" disabled={isAuthBusy || editingSavedPlanId !== null}>
                   {isAuthBusy ? "Please wait..." : authMode === "signIn" ? "Sign in" : "Create account"}
                 </button>
                 <button
@@ -554,7 +1046,7 @@ function App() {
                     setAuthMode(authMode === "signIn" ? "signUp" : "signIn");
                     setAuthMessage("");
                   }}
-                  disabled={isAuthBusy}
+                  disabled={isAuthBusy || editingSavedPlanId !== null}
                 >
                   {authMode === "signIn" ? "Create an account" : "I already have an account"}
                 </button>
@@ -566,12 +1058,84 @@ function App() {
         {profileStorageConfigured && user && (
           <section className="profile-panel profile-connected">
             <strong>Profile connected</strong>
-            <span>{profileError ? "Profile sync needs attention; changes are saved on this device until it is resolved." : profileReady ? "Your plan is saved to your account and will sync across devices." : "Loading your saved plan..."}</span>
+            <span>{profileError ? "Profile sync needs attention; changes are saved on this device until it is resolved." : profileReady ? "Your current plan is saved to your account and will sync across devices." : "Loading your saved plan..."}</span>
             {profileError && <p className="profile-message profile-error" role="alert">{profileError}</p>}
             {storageMessage && <p className="profile-message profile-error" role="alert">{storageMessage}</p>}
             {authMessage && <p className="profile-message" role="status">{authMessage}</p>}
           </section>
         )}
+
+        <section className="panel saved-plans-panel">
+          <div className="saved-plans-heading">
+            <div>
+              <h2>Saved plans</h2>
+              <p>{user ? "Keep snapshots of event budgets in your profile." : "Save snapshots on this device. Sign in to sync them with your profile."}</p>
+            </div>
+            <button
+              className="profile-submit"
+              type="button"
+              onClick={openSavePlanDialog}
+              disabled={savedPlanActionsDisabled || isSavingSavedPlan || editingSavedPlanId !== null}
+            >
+              {editingSavedPlanId ? "Editing saved plan below" : "Save current plan"}
+            </button>
+          </div>
+          {savedPlansError && <p className="saved-plans-message profile-error" role="alert">{savedPlansError}</p>}
+          {savedPlansMessage && <p className="saved-plans-message" role="status">{savedPlansMessage}</p>}
+          {!savedPlansReady ? (
+            <p className="saved-plans-empty" role="status">Loading saved plans...</p>
+          ) : savedPlans.length === 0 ? (
+            <p className="saved-plans-empty">No saved plans yet. Save this plan to keep a snapshot.</p>
+          ) : (
+            <div className="saved-plan-list">
+              {savedPlans.map((savedPlan) => (
+                <article className={`saved-plan-item ${editingSavedPlanId === savedPlan.id ? "editing" : ""}`} key={savedPlan.id}>
+                  <div className="saved-plan-details">
+                    {renamingSavedPlanId === savedPlan.id ? (
+                      <input
+                        className="saved-plan-name-input"
+                        type="text"
+                        value={editingSavedPlanName}
+                        onChange={(event) => setEditingSavedPlanName(event.target.value)}
+                        maxLength={120}
+                        aria-label={`Rename ${savedPlan.name}`}
+                      />
+                    ) : (
+                      <h3>{savedPlan.name}</h3>
+                    )}
+                    <p>{savedPlan.plan.eventType} plan · Saved {new Date(savedPlan.createdAt).toLocaleString()}</p>
+                    <p>Total budget: {formatMoney(savedPlan.plan.totalBudget, savedPlan.plan.currency)}</p>
+                  </div>
+                  <div className="saved-plan-actions">
+                    {editingSavedPlanId === savedPlan.id ? (
+                      <>
+                        <button className="profile-mode-button" type="button" onClick={() => handleSaveEditedPlan(savedPlan)} disabled={isUpdatingSavedPlan || savedPlanActionsDisabled}>Save changes</button>
+                        <button className="profile-mode-button" type="button" onClick={cancelEditingSavedPlan} disabled={isUpdatingSavedPlan}>Cancel edit</button>
+                      </>
+                    ) : editingSavedPlanId ? (
+                      <span className="saved-plan-editing-note">Finish the current edit first.</span>
+                    ) : (
+                      <>
+                        <button className="profile-mode-button" type="button" onClick={() => handleOpenSavedPlan(savedPlan)} disabled={savedPlanActionsDisabled}>Open</button>
+                        <button className="profile-mode-button" type="button" onClick={() => handleDuplicateSavedPlan(savedPlan)} disabled={savedPlanActionsDisabled || isSavingSavedPlan}>Duplicate</button>
+                        <button className="profile-mode-button" type="button" onClick={() => handleEditSavedPlan(savedPlan)} disabled={savedPlanActionsDisabled || renamingSavedPlanId !== null}>Edit</button>
+                        {renamingSavedPlanId === savedPlan.id ? (
+                          <>
+                            <button className="profile-mode-button" type="button" onClick={() => handleRenameSavedPlan(savedPlan)} disabled={isUpdatingSavedPlan}>Save name</button>
+                            <button className="profile-mode-button" type="button" onClick={() => setRenamingSavedPlanId(null)} disabled={isUpdatingSavedPlan}>Cancel</button>
+                          </>
+                        ) : (
+                          <button className="profile-mode-button" type="button" onClick={() => beginRenameSavedPlan(savedPlan)} disabled={isUpdatingSavedPlan || renamingSavedPlanId !== null}>Rename</button>
+                        )}
+                        <button className="saved-plan-delete" type="button" onClick={() => handleDeleteSavedPlan(savedPlan)} disabled={savedPlanActionsDisabled || isUpdatingSavedPlan || renamingSavedPlanId !== null}>Delete</button>
+                      </>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
 
         <div className="workspace-grid">
           <section className="planner-column">
@@ -622,12 +1186,11 @@ function App() {
                 <label className="amount-field">
                   <span className="sr-only">Overall budget amount</span>
                   <input
-                    type="number"
-                    min="0"
-                    step="1000"
+                    type="text"
+                    inputMode="decimal"
                     placeholder="Enter your total budget"
-                    value={plan.totalBudget || ""}
-                    onChange={(event) => updatePlan({ totalBudget: Math.max(0, Number(event.target.value) || 0) })}
+                    value={plan.totalBudget ? formatAmountInput(plan.totalBudget) : ""}
+                    onChange={(event) => handleTotalBudgetChange(event.currentTarget)}
                   />
                 </label>
                 <span className="budget-hint">You can adjust this anytime</span>
@@ -687,12 +1250,11 @@ function App() {
                         <div className="allocation-input">
                           <span>{plan.currency === "INR" ? "₹" : plan.currency === "USD" ? "$" : "£"}</span>
                           <input
-                            type="number"
-                            min="0"
-                            step="500"
+                            type="text"
+                            inputMode="decimal"
                             placeholder="Add planned amount"
-                            value={plan.allocations[category.id] || ""}
-                            onChange={(event) => updateAllocation(category.id, event.target.value)}
+                            value={plan.allocations[category.id] ? formatAmountInput(plan.allocations[category.id]) : ""}
+                            onChange={(event) => handleAllocationChange(category.id, event.currentTarget)}
                             aria-label={`${category.name} planned budget`}
                           />
                           <button
@@ -801,6 +1363,48 @@ function App() {
         {storageMessage && <p className="storage-warning" role="status">{storageMessage}</p>}
       </main>
       <footer className="page-footer"><span>Made for moments that matter</span><span>✦</span><span>Event Budget Planner</span></footer>
+      {isSavePlanDialogOpen && (
+        <div className="save-plan-backdrop">
+          <form
+            className="save-plan-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="save-plan-title"
+            onSubmit={handleSaveCurrentPlan}
+          >
+            <h2 id="save-plan-title">Name this event</h2>
+            <p>Choose a name so you can find this budget plan later.</p>
+            <label className="auth-field">
+              <span>Event name</span>
+              <input
+                type="text"
+                value={newSavedPlanName}
+                onChange={(event) => {
+                  setNewSavedPlanName(event.target.value);
+                  setSavePlanNameError("");
+                }}
+                maxLength={120}
+                autoFocus
+                required
+              />
+            </label>
+            {savePlanNameError && <p className="profile-message profile-error" role="alert">{savePlanNameError}</p>}
+            <div className="save-plan-dialog-actions">
+              <button
+                className="profile-mode-button"
+                type="button"
+                onClick={() => setIsSavePlanDialogOpen(false)}
+                disabled={isSavingSavedPlan}
+              >
+                Cancel
+              </button>
+              <button className="profile-submit" type="submit" disabled={isSavingSavedPlan}>
+                {isSavingSavedPlan ? "Saving..." : "Save plan"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
       <section className="print-report" aria-label="Printable event budget plan">
         <header className="print-report-header">
           <p>EVENT BUDGET PLANNER</p>
