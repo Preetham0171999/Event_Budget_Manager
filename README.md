@@ -31,6 +31,7 @@ npm run build
 
 - Responsive web-first interface built with React, TypeScript, and Vite.
 - Planner selection page for event, trip, and monthly budget planning.
+- Shared profile page with sign-in/sign-up and a view of saved plans across planner types.
 - Selectable event categories with editable planned amounts.
 - Trip planner with destination, dates, travelers, budget categories, and per-traveler estimates.
 - Monthly planner with take-home income, planned categories, savings, and remaining amount.

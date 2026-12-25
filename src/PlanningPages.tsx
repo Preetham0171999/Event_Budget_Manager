@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import type { User } from "@supabase/supabase-js";
 import { profileStorageConfigured, supabase } from "./lib/supabase";
 
 type CurrencyCode = "INR" | "USD" | "GBP";
-export type PlannerScreen = "home" | "event" | "trip" | "monthly";
+export type PlannerScreen = "home" | "event" | "trip" | "monthly" | "profile";
 
 type CustomPlannerCategory = {
   id: string;
@@ -52,9 +53,37 @@ type SavedPlannerPlanRow = {
 type PlannerPageProps = {
   kind: "trip" | "monthly";
   onHome: () => void;
+  onProfile: () => void;
   authReady: boolean;
   userId: string | null;
   onSignIn: () => void;
+};
+
+type ProfileSavedItem = {
+  id: string;
+  name: string;
+  kind: "event" | "trip" | "monthly";
+  detail: string;
+  createdAt: string;
+};
+
+type ProfilePageProps = {
+  onBack: () => void;
+  onOpenPlanner: (kind: "event" | "trip" | "monthly") => void;
+  authReady: boolean;
+  user: User | null;
+  authMode: "signIn" | "signUp";
+  authEmail: string;
+  authPassword: string;
+  authMessage: string;
+  isAuthBusy: boolean;
+  onAuthEmailChange: (value: string) => void;
+  onAuthPasswordChange: (value: string) => void;
+  onAuthModeChange: (value: "signIn" | "signUp") => void;
+  onAuthSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onSignOut: () => void;
+  eventSavedPlans: ProfileSavedItem[];
+  userId: string | null;
 };
 
 const currencies: { code: CurrencyCode; label: string }[] = [
@@ -274,7 +303,10 @@ function AmountInput({ label, value, onChange, placeholder }: {
   );
 }
 
-function PlannerHome({ onSelect }: { onSelect: (screen: PlannerScreen) => void }) {
+function PlannerHome({ onSelect, onProfile }: {
+  onSelect: (screen: PlannerScreen) => void;
+  onProfile: () => void;
+}) {
   const options = [
     { screen: "event" as const, icon: "✦", title: "Plan an event", detail: "Create a thoughtful budget for a celebration or gathering.", note: "Weddings, birthdays & more", className: "event" },
     { screen: "trip" as const, icon: "↗", title: "Plan a trip", detail: "Estimate travel, stays, meals, and activities in one place.", note: "Plan a trip budget", className: "trip" },
@@ -288,6 +320,7 @@ function PlannerHome({ onSelect }: { onSelect: (screen: PlannerScreen) => void }
           <span className="brand-mark">e.</span>
           <span>event budget planner</span>
         </a>
+        <button className="planner-back-button" type="button" onClick={onProfile}>Profile</button>
       </header>
       <main className="page-content planner-home">
         <section className="welcome-row">
@@ -319,7 +352,7 @@ function PlannerHome({ onSelect }: { onSelect: (screen: PlannerScreen) => void }
   );
 }
 
-function PlannerPage({ kind, onHome, authReady, userId, onSignIn }: PlannerPageProps) {
+function PlannerPage({ kind, onHome, onProfile, authReady, userId, onSignIn }: PlannerPageProps) {
   const storageKey = kind === "trip" ? "gatherwell.trip-budget-plan" : "gatherwell.monthly-budget-plan";
   const guestSavedPlansKey = savedPlansStorageKeyForUser(storageKey);
   const savedPlansKey = savedPlansStorageKeyForUser(storageKey, userId ?? undefined);
@@ -665,7 +698,10 @@ function PlannerPage({ kind, onHome, authReady, userId, onSignIn }: PlannerPageP
           <span className="brand-mark">e.</span>
           <span>event budget planner</span>
         </a>
-        <button className="planner-back-button" type="button" onClick={onHome}>All planners</button>
+        <div className="planner-header-actions">
+          <button className="planner-back-button" type="button" onClick={onProfile}>Profile</button>
+          <button className="planner-back-button" type="button" onClick={onHome}>All planners</button>
+        </div>
       </header>
       <main className="page-content planner-page">
         <section className="welcome-row">
@@ -929,4 +965,211 @@ function PlannerPage({ kind, onHome, authReady, userId, onSignIn }: PlannerPageP
   );
 }
 
-export { PlannerHome, PlannerPage };
+function ProfilePage({
+  onBack,
+  onOpenPlanner,
+  authReady,
+  user,
+  authMode,
+  authEmail,
+  authPassword,
+  authMessage,
+  isAuthBusy,
+  onAuthEmailChange,
+  onAuthPasswordChange,
+  onAuthModeChange,
+  onAuthSubmit,
+  onSignOut,
+  eventSavedPlans,
+  userId,
+}: ProfilePageProps) {
+  const [plannerSavedPlans, setPlannerSavedPlans] = useState<ProfileSavedItem[]>([]);
+  const [savedPlansError, setSavedPlansError] = useState("");
+  const [isLoadingSavedPlans, setIsLoadingSavedPlans] = useState(false);
+
+  useEffect(() => {
+    if (!authReady) return;
+    let active = true;
+    const kinds = ["trip", "monthly"] as const;
+    const cachedPlans = kinds.flatMap((kind) => {
+      const storageKey = kind === "trip" ? "gatherwell.trip-budget-plan" : "gatherwell.monthly-budget-plan";
+      const result = loadSavedPlannerPlans(savedPlansStorageKeyForUser(storageKey, userId ?? undefined), kind);
+      return result.plans.map((savedPlan): ProfileSavedItem => ({
+        id: `${kind}:${savedPlan.id}`,
+        name: savedPlan.name,
+        kind,
+        detail: savedPlanSummary(savedPlan, kind),
+        createdAt: savedPlan.createdAt,
+      }));
+    });
+
+    if (!profileStorageConfigured || !userId || !supabase) {
+      setPlannerSavedPlans(cachedPlans);
+      setIsLoadingSavedPlans(false);
+      setSavedPlansError("");
+      return () => {
+        active = false;
+      };
+    }
+
+    setIsLoadingSavedPlans(true);
+    setSavedPlansError("");
+    async function loadCloudPlans() {
+      const { data, error } = await supabase!
+        .from("saved_planner_plans")
+        .select("id, name, planner_type, plan, created_at, updated_at")
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false });
+      if (!active) return;
+      if (error) {
+        setPlannerSavedPlans(cachedPlans);
+        setSavedPlansError(`Could not load trip and monthly plans: ${error.message}`);
+        setIsLoadingSavedPlans(false);
+        return;
+      }
+
+      const cloudPlans = (data ?? []).map((row): ProfileSavedItem | null => {
+        if (!row || (row.planner_type !== "trip" && row.planner_type !== "monthly")) return null;
+        const savedPlan = savedPlannerPlanFromRow(row, row.planner_type);
+        if (!savedPlan) return null;
+        return {
+          id: `${row.planner_type}:${savedPlan.id}`,
+          name: savedPlan.name,
+          kind: row.planner_type,
+          detail: savedPlanSummary(savedPlan, row.planner_type),
+          createdAt: savedPlan.createdAt,
+        };
+      });
+      if (cloudPlans.some((item) => item === null)) {
+        setPlannerSavedPlans(cachedPlans);
+        setSavedPlansError("A saved trip or monthly plan has an invalid format.");
+        setIsLoadingSavedPlans(false);
+        return;
+      }
+      const combined = new Map<string, ProfileSavedItem>();
+      for (const item of cloudPlans) {
+        if (item) combined.set(item.id, item);
+      }
+      for (const item of cachedPlans) {
+        if (!combined.has(item.id)) combined.set(item.id, item);
+      }
+      setPlannerSavedPlans([...combined.values()]);
+      setIsLoadingSavedPlans(false);
+    }
+    loadCloudPlans().catch((error: unknown) => {
+      if (!active) return;
+      setPlannerSavedPlans(cachedPlans);
+      setSavedPlansError(`Could not load trip and monthly plans: ${error instanceof Error ? error.message : "unknown error"}`);
+      setIsLoadingSavedPlans(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, userId]);
+
+  const allSavedPlans = [...eventSavedPlans, ...plannerSavedPlans]
+    .sort((first, second) => second.createdAt.localeCompare(first.createdAt));
+  const plannerTitle: Record<ProfileSavedItem["kind"], string> = {
+    event: "Event",
+    trip: "Trip",
+    monthly: "Monthly budget",
+  };
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <a className="brand" href="#" aria-label="Event Budget Planner home" onClick={(event) => { event.preventDefault(); onBack(); }}>
+          <span className="brand-mark">e.</span>
+          <span>event budget planner</span>
+        </a>
+        <button className="planner-back-button" type="button" onClick={onBack}>Back to planner</button>
+      </header>
+      <main className="page-content profile-page">
+        <section className="welcome-row">
+          <div>
+            <p className="eyebrow">YOUR PLANNING SPACE</p>
+            <h1>Your <em>profile.</em></h1>
+            <p className="subtitle">Sign in to see your saved plans across devices.</p>
+          </div>
+        </section>
+
+        {!profileStorageConfigured ? (
+          <section className="profile-panel profile-setup">
+            <h2>Cloud profile is not configured</h2>
+            <p>Add your Supabase project URL and publishable key to <code>.env.local</code>, then apply the included database migrations to enable account sign-in and cloud sync.</p>
+          </section>
+        ) : !authReady ? (
+          <section className="profile-panel" role="status">Checking your profile session...</section>
+        ) : user ? (
+          <section className="profile-panel profile-connected">
+            <strong>Profile connected</strong>
+            <span>{user.email ?? "Signed in"}</span>
+            <button className="sign-out-button" type="button" onClick={onSignOut} disabled={isAuthBusy}>
+              {isAuthBusy ? "Signing out..." : "Sign out"}
+            </button>
+            {authMessage && <p className="profile-message" role="status">{authMessage}</p>}
+          </section>
+        ) : (
+          <form className="profile-panel profile-page-auth" onSubmit={onAuthSubmit}>
+            <div className="profile-copy">
+              <h2>{authMode === "signIn" ? "Sign in to your profile" : "Create your profile"}</h2>
+              <p>Your saved event, trip, and monthly plans will be available when you sign in on another device.</p>
+            </div>
+            <div className="profile-fields">
+              <label className="auth-field">
+                <span>Email</span>
+                <input type="email" autoComplete="email" value={authEmail} onChange={(event) => onAuthEmailChange(event.target.value)} required />
+              </label>
+              <label className="auth-field">
+                <span>Password</span>
+                <input type="password" autoComplete={authMode === "signUp" ? "new-password" : "current-password"} value={authPassword} onChange={(event) => onAuthPasswordChange(event.target.value)} required />
+              </label>
+              <div className="auth-actions">
+                <button className="profile-submit" type="submit" disabled={isAuthBusy}>
+                  {isAuthBusy ? "Please wait..." : authMode === "signIn" ? "Sign in" : "Create account"}
+                </button>
+                <button className="profile-mode-button" type="button" onClick={() => onAuthModeChange(authMode === "signIn" ? "signUp" : "signIn")} disabled={isAuthBusy}>
+                  {authMode === "signIn" ? "Create an account" : "I already have an account"}
+                </button>
+              </div>
+            </div>
+            {authMessage && <p className="profile-message" role="status">{authMessage}</p>}
+          </form>
+        )}
+
+        <section className="panel saved-plans-panel profile-saved-plans">
+          <div className="saved-plans-heading">
+            <div>
+              <h2>Saved plans</h2>
+              <p>{user ? "Your saved plans are linked to this profile." : "Plans saved on this browser are shown here. Sign in to sync plans across devices."}</p>
+            </div>
+          </div>
+          {savedPlansError && <p className="saved-plans-message profile-error" role="alert">{savedPlansError}</p>}
+          {isLoadingSavedPlans && <p className="saved-plans-empty" role="status">Loading trip and monthly plans...</p>}
+          {allSavedPlans.length === 0 && !isLoadingSavedPlans ? (
+            <p className="saved-plans-empty">No saved plans yet. Save a plan from any planner to see it here.</p>
+          ) : (
+            <div className="saved-plan-list">
+              {allSavedPlans.map((savedPlan) => (
+                <article className="saved-plan-item profile-saved-plan" key={`${savedPlan.kind}:${savedPlan.id}`}>
+                  <div className="saved-plan-details">
+                    <span className="profile-plan-kind">{plannerTitle[savedPlan.kind]}</span>
+                    <h3>{savedPlan.name}</h3>
+                    <p>{savedPlan.detail} · Saved {new Date(savedPlan.createdAt).toLocaleString()}</p>
+                  </div>
+                  <div className="saved-plan-actions">
+                    <button className="profile-mode-button" type="button" onClick={() => onOpenPlanner(savedPlan.kind)}>Open planner</button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      </main>
+      <footer className="page-footer"><span>Made for moments that matter</span><span>✦</span><span>Event Budget Planner</span></footer>
+    </div>
+  );
+}
+
+export { PlannerHome, PlannerPage, ProfilePage };

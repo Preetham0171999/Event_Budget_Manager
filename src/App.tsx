@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
-import { PlannerHome, PlannerPage } from "./PlanningPages";
+import { PlannerHome, PlannerPage, ProfilePage } from "./PlanningPages";
 import type { PlannerScreen } from "./PlanningPages";
 import { profileStorageConfigured, supabase } from "./lib/supabase";
 
@@ -259,6 +259,7 @@ function App() {
   });
   const [plan, setPlan] = useState<Plan>(initialState.plan);
   const [activePlanner, setActivePlanner] = useState<PlannerScreen>("home");
+  const [plannerBeforeProfile, setPlannerBeforeProfile] = useState<PlannerScreen>("home");
   const [storageMessage, setStorageMessage] = useState(initialState.message);
   const [savedPlans, setSavedPlans] = useState<SavedPlan[]>(initialSavedPlans.plans);
   const [savedPlansReady, setSavedPlansReady] = useState(!profileStorageConfigured);
@@ -625,17 +626,54 @@ function App() {
   }, [plan.allocations, plan.totalBudget, selectedCategories, selectedTotal]);
   const savedPlanActionsDisabled = !savedPlansReady || (user !== null && !profileReady);
 
+  function openProfile() {
+    if (activePlanner !== "profile") setPlannerBeforeProfile(activePlanner);
+    setActivePlanner("profile");
+  }
+
   if (activePlanner === "home") {
-    return <PlannerHome onSelect={setActivePlanner} />;
+    return <PlannerHome onSelect={setActivePlanner} onProfile={openProfile} />;
   }
   if (activePlanner === "trip" || activePlanner === "monthly") {
     return (
       <PlannerPage
         kind={activePlanner}
         onHome={() => setActivePlanner("home")}
+        onProfile={openProfile}
         authReady={authReady}
         userId={user?.id ?? null}
-        onSignIn={() => setActivePlanner("event")}
+        onSignIn={openProfile}
+      />
+    );
+  }
+  if (activePlanner === "profile") {
+    return (
+      <ProfilePage
+        onBack={() => setActivePlanner(plannerBeforeProfile)}
+        onOpenPlanner={(kind) => setActivePlanner(kind)}
+        authReady={authReady}
+        user={user}
+        authMode={authMode}
+        authEmail={authEmail}
+        authPassword={authPassword}
+        authMessage={authMessage}
+        isAuthBusy={isAuthBusy}
+        onAuthEmailChange={setAuthEmail}
+        onAuthPasswordChange={setAuthPassword}
+        onAuthModeChange={(mode) => {
+          setAuthMode(mode);
+          setAuthMessage("");
+        }}
+        onAuthSubmit={handleAuthSubmit}
+        onSignOut={handleSignOut}
+        userId={user?.id ?? null}
+        eventSavedPlans={savedPlans.map((savedPlan) => ({
+          id: savedPlan.id,
+          name: savedPlan.name,
+          kind: "event" as const,
+          detail: `${savedPlan.plan.eventType} · ${formatMoney(savedPlan.plan.totalBudget, savedPlan.plan.currency)} budget`,
+          createdAt: savedPlan.createdAt,
+        }))}
       />
     );
   }
@@ -983,6 +1021,7 @@ function App() {
         </a>
         <div className="topbar-right">
           <button className="planner-back-button" type="button" onClick={() => setActivePlanner("home")}>All planners</button>
+          <button className="planner-back-button" type="button" onClick={openProfile}>Profile</button>
           {user ? (
             <>
               <span className="account-email" title={user.email ?? "Signed in"}>{user.email ?? "Signed in"}</span>

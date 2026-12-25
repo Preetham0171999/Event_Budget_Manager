@@ -100,6 +100,7 @@ h1 em { color: #77876c; }
 .save-plan-dialog-actions button:disabled { opacity: .6; cursor: wait; }
 .planner-back-button { min-height: 36px; padding: 7px 12px; border: 1px solid #e8e4da; border-radius: 20px; background: white; color: #596552; font-size: 13px; cursor: pointer; }
 .planner-back-button:hover { border-color: #b6c0ac; background: #f7f9f4; }
+.planner-header-actions { display: flex; align-items: center; gap: 8px; }
 .planner-home { max-width: 1180px; min-height: calc(100vh - 130px); padding-top: clamp(62px, 11vh, 118px); }
 .planner-home .welcome-row { margin-bottom: 38px; }
 .planner-choice-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 17px; }
@@ -141,6 +142,12 @@ h1 em { color: #77876c; }
 .planner-summary-stats article strong { color: #363a32; font-size: 17px; font-weight: 600; }
 .planner-summary-stats article.planner-stat-over strong { color: #a95650; }
 .planner-dates-note { margin: 0; padding: 12px 14px; border: 1px solid #eeece7; border-radius: 9px; background: white; }
+.profile-page { max-width: 1180px; }
+.profile-page-auth { margin: 0 0 24px; }
+.profile-page-auth .profile-message { grid-column: 1 / -1; }
+.profile-saved-plans { margin: 0; }
+.profile-plan-kind { display: inline-block; margin-bottom: 5px; color: #74816d; font-size: 11px; font-weight: 700; letter-spacing: .7px; text-transform: uppercase; }
+.profile-saved-plan .saved-plan-details h3 { margin: 0; }
 .workspace-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(340px, .85fr); gap: 28px; align-items: start; }
 .planner-column, .insights-column { display: grid; gap: 18px; }
 .panel { background: white; border: 1px solid #efede8; border-radius: 12px; box-shadow: 0 3px 14px rgba(52,48,38,.025); }
@@ -270,6 +277,7 @@ input::placeholder { color: #b3b2ac; }
 }
 @media (max-width: 720px) {
   .topbar { height: 62px; padding: 0 20px; }
+  .topbar-right { gap: 8px; }
   .account-email { display: none; }
   .page-content { padding: 34px 24px 42px; }
   .planner-home { min-height: auto; padding-top: 50px; }
