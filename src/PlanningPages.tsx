@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
 import type { User } from "@supabase/supabase-js";
 import { profileStorageConfigured, supabase } from "./lib/supabase";
 
 type CurrencyCode = "INR" | "USD" | "GBP";
 export type PlannerScreen = "home" | "event" | "trip" | "monthly" | "profile";
+export type ProfileAuthMode = "signIn" | "signUp" | "forgotPassword" | "updatePassword";
 
 type CustomPlannerCategory = {
   id: string;
@@ -53,10 +54,27 @@ type SavedPlannerPlanRow = {
 type PlannerPageProps = {
   kind: "trip" | "monthly";
   onHome: () => void;
-  onProfile: () => void;
+  profileMenu: ReactNode;
   authReady: boolean;
   userId: string | null;
   onSignIn: () => void;
+};
+
+type EventSavedMenuItem = {
+  id: string;
+  name: string;
+  detail: string;
+};
+
+type ProfileMenuProps = {
+  user: User | null;
+  authReady: boolean;
+  isAuthBusy: boolean;
+  eventSavedPlans: EventSavedMenuItem[];
+  onOpenSavedEvent: (id: string) => void;
+  onOpenProfile: () => void;
+  onChangePassword: () => void;
+  onSignOut: () => void;
 };
 
 type ProfileSavedItem = {
@@ -69,19 +87,23 @@ type ProfileSavedItem = {
 
 type ProfilePageProps = {
   onBack: () => void;
+  profileMenu: ReactNode;
   onOpenPlanner: (kind: "event" | "trip" | "monthly") => void;
   authReady: boolean;
   user: User | null;
-  authMode: "signIn" | "signUp";
+  authMode: ProfileAuthMode;
   authEmail: string;
   authPassword: string;
+  passwordConfirmation: string;
   authMessage: string;
   isAuthBusy: boolean;
   onAuthEmailChange: (value: string) => void;
   onAuthPasswordChange: (value: string) => void;
-  onAuthModeChange: (value: "signIn" | "signUp") => void;
+  onAuthModeChange: (value: ProfileAuthMode) => void;
   onAuthSubmit: (event: FormEvent<HTMLFormElement>) => void;
-  onSignOut: () => void;
+  onPasswordResetSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onPasswordUpdateSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onPasswordConfirmationChange: (value: string) => void;
   eventSavedPlans: ProfileSavedItem[];
   userId: string | null;
 };
@@ -303,9 +325,120 @@ function AmountInput({ label, value, onChange, placeholder }: {
   );
 }
 
-function PlannerHome({ onSelect, onProfile }: {
+function ProfileMenu({
+  user,
+  authReady,
+  isAuthBusy,
+  eventSavedPlans,
+  onOpenSavedEvent,
+  onOpenProfile,
+  onChangePassword,
+  onSignOut,
+}: ProfileMenuProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    function closeOnOutsideClick(event: PointerEvent) {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) setIsOpen(false);
+    }
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setIsOpen(false);
+    }
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [isOpen]);
+
+  function openAllSavedPlans() {
+    setIsOpen(false);
+    onOpenProfile();
+  }
+
+  function openPasswordChange() {
+    setIsOpen(false);
+    onChangePassword();
+  }
+
+  if (!user) {
+    return (
+      <button
+        className="profile-auth-trigger"
+        type="button"
+        onClick={onOpenProfile}
+        disabled={!authReady || isAuthBusy}
+      >
+        Create account / Sign in
+      </button>
+    );
+  }
+
+  return (
+    <div className="profile-menu" ref={menuRef}>
+      <button
+        className="profile-menu-trigger"
+        type="button"
+        aria-haspopup="true"
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen((current) => !current)}
+      >
+        <span className="profile-menu-avatar" aria-hidden="true">
+          {(user?.email?.[0] ?? "E").toUpperCase()}
+        </span>
+        <span>Profile</span>
+        <span className="profile-menu-chevron" aria-hidden="true">{isOpen ? "⌃" : "⌄"}</span>
+      </button>
+      {isOpen && (
+        <div className="profile-menu-dropdown" aria-label="Profile menu">
+          <div className="profile-menu-heading">
+            <strong>{user.email ?? "Signed in"}</strong>
+            <span>Signed in</span>
+          </div>
+          <div className="profile-menu-section">
+            <h2>Saved events</h2>
+            {eventSavedPlans.length ? (
+              <div className="profile-menu-plan-list">
+                {eventSavedPlans.slice(0, 5).map((savedPlan) => (
+                  <button
+                    className="profile-menu-plan"
+                    type="button"
+                    key={savedPlan.id}
+                    onClick={() => {
+                      setIsOpen(false);
+                      onOpenSavedEvent(savedPlan.id);
+                    }}
+                  >
+                    <strong>{savedPlan.name}</strong>
+                    <span>{savedPlan.detail}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="profile-menu-empty">No saved event plans yet.</p>
+            )}
+          </div>
+          <button className="profile-menu-all-plans" type="button" onClick={openAllSavedPlans}>
+            View all saved plans
+          </button>
+          <button className="profile-menu-change-password" type="button" onClick={openPasswordChange}>
+            Change password
+          </button>
+          <button className="profile-menu-signout" type="button" onClick={onSignOut} disabled={isAuthBusy}>
+            {isAuthBusy ? "Signing out..." : "Sign out"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlannerHome({ onSelect, profileMenu }: {
   onSelect: (screen: PlannerScreen) => void;
-  onProfile: () => void;
+  profileMenu: ReactNode;
 }) {
   const options = [
     { screen: "event" as const, icon: "✦", title: "Plan an event", detail: "Create a thoughtful budget for a celebration or gathering.", note: "Weddings, birthdays & more", className: "event" },
@@ -320,7 +453,7 @@ function PlannerHome({ onSelect, onProfile }: {
           <span className="brand-mark">e.</span>
           <span>event budget planner</span>
         </a>
-        <button className="planner-back-button" type="button" onClick={onProfile}>Profile</button>
+        {profileMenu}
       </header>
       <main className="page-content planner-home">
         <section className="welcome-row">
@@ -352,7 +485,7 @@ function PlannerHome({ onSelect, onProfile }: {
   );
 }
 
-function PlannerPage({ kind, onHome, onProfile, authReady, userId, onSignIn }: PlannerPageProps) {
+function PlannerPage({ kind, onHome, profileMenu, authReady, userId, onSignIn }: PlannerPageProps) {
   const storageKey = kind === "trip" ? "gatherwell.trip-budget-plan" : "gatherwell.monthly-budget-plan";
   const guestSavedPlansKey = savedPlansStorageKeyForUser(storageKey);
   const savedPlansKey = savedPlansStorageKeyForUser(storageKey, userId ?? undefined);
@@ -699,7 +832,7 @@ function PlannerPage({ kind, onHome, onProfile, authReady, userId, onSignIn }: P
           <span>event budget planner</span>
         </a>
         <div className="planner-header-actions">
-          <button className="planner-back-button" type="button" onClick={onProfile}>Profile</button>
+          {profileMenu}
           <button className="planner-back-button" type="button" onClick={onHome}>All planners</button>
         </div>
       </header>
@@ -967,19 +1100,23 @@ function PlannerPage({ kind, onHome, onProfile, authReady, userId, onSignIn }: P
 
 function ProfilePage({
   onBack,
+  profileMenu,
   onOpenPlanner,
   authReady,
   user,
   authMode,
   authEmail,
   authPassword,
+  passwordConfirmation,
   authMessage,
   isAuthBusy,
   onAuthEmailChange,
   onAuthPasswordChange,
+  onPasswordConfirmationChange,
   onAuthModeChange,
   onAuthSubmit,
-  onSignOut,
+  onPasswordResetSubmit,
+  onPasswordUpdateSubmit,
   eventSavedPlans,
   userId,
 }: ProfilePageProps) {
@@ -1083,14 +1220,23 @@ function ProfilePage({
           <span className="brand-mark">e.</span>
           <span>event budget planner</span>
         </a>
-        <button className="planner-back-button" type="button" onClick={onBack}>Back to planner</button>
+        <div className="planner-header-actions">
+          {profileMenu}
+          <button className="planner-back-button" type="button" onClick={onBack}>Back to planner</button>
+        </div>
       </header>
       <main className="page-content profile-page">
         <section className="welcome-row">
           <div>
             <p className="eyebrow">YOUR PLANNING SPACE</p>
             <h1>Your <em>profile.</em></h1>
-            <p className="subtitle">Sign in to see your saved plans across devices.</p>
+            <p className="subtitle">
+              {user
+                ? "Your saved plans across event, trip, and monthly planners."
+                : profileStorageConfigured
+                  ? "Sign in to see your saved plans across devices."
+                  : "Saved plans on this browser are shown below."}
+            </p>
           </div>
         </section>
 
@@ -1101,15 +1247,57 @@ function ProfilePage({
           </section>
         ) : !authReady ? (
           <section className="profile-panel" role="status">Checking your profile session...</section>
+        ) : authMode === "updatePassword" ? (
+          <form className="profile-panel profile-page-auth" onSubmit={onPasswordUpdateSubmit}>
+            <div className="profile-copy">
+              <h2>Set a new password</h2>
+              <p>Choose a new password for your account.</p>
+            </div>
+            <div className="profile-fields">
+              <label className="auth-field">
+                <span>New password</span>
+                <input type="password" autoComplete="new-password" value={authPassword} onChange={(event) => onAuthPasswordChange(event.target.value)} required />
+              </label>
+              <label className="auth-field">
+                <span>Confirm new password</span>
+                <input type="password" autoComplete="new-password" value={passwordConfirmation} onChange={(event) => onPasswordConfirmationChange(event.target.value)} required />
+              </label>
+              <div className="auth-actions">
+                <button className="profile-submit" type="submit" disabled={isAuthBusy}>
+                  {isAuthBusy ? "Updating..." : "Update password"}
+                </button>
+              </div>
+            </div>
+            {authMessage && <p className="profile-message" role="status">{authMessage}</p>}
+          </form>
         ) : user ? (
           <section className="profile-panel profile-connected">
             <strong>Profile connected</strong>
             <span>{user.email ?? "Signed in"}</span>
-            <button className="sign-out-button" type="button" onClick={onSignOut} disabled={isAuthBusy}>
-              {isAuthBusy ? "Signing out..." : "Sign out"}
-            </button>
             {authMessage && <p className="profile-message" role="status">{authMessage}</p>}
           </section>
+        ) : authMode === "forgotPassword" ? (
+          <form className="profile-panel profile-page-auth" onSubmit={onPasswordResetSubmit}>
+            <div className="profile-copy">
+              <h2>Reset your password</h2>
+              <p>Enter your account email and we’ll send a password reset link if an account exists.</p>
+            </div>
+            <div className="profile-fields">
+              <label className="auth-field">
+                <span>Email</span>
+                <input type="email" autoComplete="email" value={authEmail} onChange={(event) => onAuthEmailChange(event.target.value)} required />
+              </label>
+              <div className="auth-actions">
+                <button className="profile-submit" type="submit" disabled={isAuthBusy}>
+                  {isAuthBusy ? "Sending..." : "Send reset link"}
+                </button>
+                <button className="profile-mode-button" type="button" onClick={() => onAuthModeChange("signIn")} disabled={isAuthBusy}>
+                  Back to sign in
+                </button>
+              </div>
+            </div>
+            {authMessage && <p className="profile-message" role="status">{authMessage}</p>}
+          </form>
         ) : (
           <form className="profile-panel profile-page-auth" onSubmit={onAuthSubmit}>
             <div className="profile-copy">
@@ -1132,6 +1320,11 @@ function ProfilePage({
                 <button className="profile-mode-button" type="button" onClick={() => onAuthModeChange(authMode === "signIn" ? "signUp" : "signIn")} disabled={isAuthBusy}>
                   {authMode === "signIn" ? "Create an account" : "I already have an account"}
                 </button>
+                {authMode === "signIn" && (
+                  <button className="profile-mode-button" type="button" onClick={() => onAuthModeChange("forgotPassword")} disabled={isAuthBusy}>
+                    Forgot password?
+                  </button>
+                )}
               </div>
             </div>
             {authMessage && <p className="profile-message" role="status">{authMessage}</p>}
@@ -1172,4 +1365,4 @@ function ProfilePage({
   );
 }
 
-export { PlannerHome, PlannerPage, ProfilePage };
+export { PlannerHome, PlannerPage, ProfileMenu, ProfilePage };

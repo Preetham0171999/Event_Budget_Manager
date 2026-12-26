@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
-import { PlannerHome, PlannerPage, ProfilePage } from "./PlanningPages";
-import type { PlannerScreen } from "./PlanningPages";
+import HelpChatbot from "./HelpChatbot";
+import { PlannerHome, PlannerPage, ProfileMenu, ProfilePage } from "./PlanningPages";
+import type { PlannerScreen, ProfileAuthMode } from "./PlanningPages";
 import { profileStorageConfigured, supabase } from "./lib/supabase";
 
 type EventType = "Wedding" | "Birthday" | "Corporate" | "Other";
@@ -277,9 +278,10 @@ function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(!profileStorageConfigured);
   const [profileReady, setProfileReady] = useState(!profileStorageConfigured);
-  const [authMode, setAuthMode] = useState<"signIn" | "signUp">("signIn");
+  const [authMode, setAuthMode] = useState<ProfileAuthMode>("signIn");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
+  const [passwordConfirmation, setPasswordConfirmation] = useState("");
   const [authMessage, setAuthMessage] = useState("");
   const [profileError, setProfileError] = useState("");
   const [isAuthBusy, setIsAuthBusy] = useState(false);
@@ -290,8 +292,15 @@ function App() {
   useEffect(() => {
     if (!supabase) return;
     let active = true;
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
+      if (event === "PASSWORD_RECOVERY") {
+        setAuthMode("updatePassword");
+        setAuthPassword("");
+        setPasswordConfirmation("");
+        setAuthMessage("");
+        setActivePlanner("profile");
+      }
       const nextUser = session?.user ?? null;
       const nextUserId = nextUser?.id ?? null;
       if (nextUserId !== activeProfileUserId.current) {
@@ -631,50 +640,98 @@ function App() {
     setActivePlanner("profile");
   }
 
+  function openPasswordChange() {
+    if (activePlanner !== "profile") setPlannerBeforeProfile(activePlanner);
+    setAuthMode("updatePassword");
+    setAuthPassword("");
+    setPasswordConfirmation("");
+    setAuthMessage("");
+    setActivePlanner("profile");
+  }
+
+  const eventSavedMenuItems = savedPlans.map((savedPlan) => ({
+    id: savedPlan.id,
+    name: savedPlan.name,
+    detail: `${savedPlan.plan.eventType} · ${formatMoney(savedPlan.plan.totalBudget, savedPlan.plan.currency)} budget`,
+  }));
+  const profileMenu = (
+    <ProfileMenu
+      user={user}
+      authReady={authReady}
+      isAuthBusy={isAuthBusy}
+      eventSavedPlans={eventSavedMenuItems}
+      onOpenSavedEvent={(savedPlanId) => {
+        const savedPlan = savedPlans.find((item) => item.id === savedPlanId);
+        if (!savedPlan) return;
+        setPlan(savedPlan.plan);
+        setSavedPlansMessage(`Opened "${savedPlan.name}".`);
+        setActivePlanner("event");
+      }}
+      onOpenProfile={openProfile}
+      onChangePassword={openPasswordChange}
+      onSignOut={handleSignOut}
+    />
+  );
+
   if (activePlanner === "home") {
-    return <PlannerHome onSelect={setActivePlanner} onProfile={openProfile} />;
+    return (
+      <>
+        <PlannerHome onSelect={setActivePlanner} profileMenu={profileMenu} />
+        <HelpChatbot />
+      </>
+    );
   }
   if (activePlanner === "trip" || activePlanner === "monthly") {
     return (
-      <PlannerPage
-        kind={activePlanner}
-        onHome={() => setActivePlanner("home")}
-        onProfile={openProfile}
-        authReady={authReady}
-        userId={user?.id ?? null}
-        onSignIn={openProfile}
-      />
+      <>
+        <PlannerPage
+          kind={activePlanner}
+          onHome={() => setActivePlanner("home")}
+          profileMenu={profileMenu}
+          authReady={authReady}
+          userId={user?.id ?? null}
+          onSignIn={openProfile}
+        />
+        <HelpChatbot />
+      </>
     );
   }
   if (activePlanner === "profile") {
     return (
-      <ProfilePage
-        onBack={() => setActivePlanner(plannerBeforeProfile)}
-        onOpenPlanner={(kind) => setActivePlanner(kind)}
-        authReady={authReady}
-        user={user}
-        authMode={authMode}
-        authEmail={authEmail}
-        authPassword={authPassword}
-        authMessage={authMessage}
-        isAuthBusy={isAuthBusy}
-        onAuthEmailChange={setAuthEmail}
-        onAuthPasswordChange={setAuthPassword}
-        onAuthModeChange={(mode) => {
-          setAuthMode(mode);
-          setAuthMessage("");
-        }}
-        onAuthSubmit={handleAuthSubmit}
-        onSignOut={handleSignOut}
-        userId={user?.id ?? null}
-        eventSavedPlans={savedPlans.map((savedPlan) => ({
-          id: savedPlan.id,
-          name: savedPlan.name,
-          kind: "event" as const,
-          detail: `${savedPlan.plan.eventType} · ${formatMoney(savedPlan.plan.totalBudget, savedPlan.plan.currency)} budget`,
-          createdAt: savedPlan.createdAt,
-        }))}
-      />
+      <>
+        <ProfilePage
+          onBack={() => setActivePlanner(plannerBeforeProfile)}
+          profileMenu={profileMenu}
+          onOpenPlanner={(kind) => setActivePlanner(kind)}
+          authReady={authReady}
+          user={user}
+          authMode={authMode}
+          authEmail={authEmail}
+          authPassword={authPassword}
+          passwordConfirmation={passwordConfirmation}
+          authMessage={authMessage}
+          isAuthBusy={isAuthBusy}
+          onAuthEmailChange={setAuthEmail}
+          onAuthPasswordChange={setAuthPassword}
+          onPasswordConfirmationChange={setPasswordConfirmation}
+          onAuthModeChange={(mode) => {
+            setAuthMode(mode);
+            setAuthMessage("");
+          }}
+          onAuthSubmit={handleAuthSubmit}
+          onPasswordResetSubmit={handlePasswordResetSubmit}
+          onPasswordUpdateSubmit={handlePasswordUpdateSubmit}
+          userId={user?.id ?? null}
+          eventSavedPlans={savedPlans.map((savedPlan) => ({
+            id: savedPlan.id,
+            name: savedPlan.name,
+            kind: "event" as const,
+            detail: `${savedPlan.plan.eventType} · ${formatMoney(savedPlan.plan.totalBudget, savedPlan.plan.currency)} budget`,
+            createdAt: savedPlan.createdAt,
+          }))}
+        />
+        <HelpChatbot />
+      </>
     );
   }
 
@@ -753,6 +810,7 @@ function App() {
   async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!supabase) return;
+    if (authMode !== "signIn" && authMode !== "signUp") return;
     setIsAuthBusy(true);
     setAuthMessage("");
     setProfileError("");
@@ -760,7 +818,15 @@ function App() {
       const { data, error } = authMode === "signIn"
         ? await supabase.auth.signInWithPassword({ email: authEmail, password: authPassword })
         : await supabase.auth.signUp({ email: authEmail, password: authPassword });
-      if (error) {
+      const existingAccount = authMode === "signUp" && (
+        error?.code === "user_already_exists" ||
+        data.user?.identities?.length === 0
+      );
+      if (existingAccount) {
+        setAuthMode("signIn");
+        setAuthPassword("");
+        setAuthMessage("An account with this email already exists. Sign in or use Forgot password.");
+      } else if (error) {
         setAuthMessage(error.message);
       } else if (authMode === "signUp" && !data.session) {
         setAuthMessage("Account created. Check your email to confirm it, then sign in.");
@@ -769,6 +835,51 @@ function App() {
       }
     } catch (error) {
       setAuthMessage(`Could not complete sign-in: ${error instanceof Error ? error.message : "unknown error"}`);
+    } finally {
+      setIsAuthBusy(false);
+    }
+  }
+
+  async function handlePasswordResetSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase) return;
+    setIsAuthBusy(true);
+    setAuthMessage("");
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(authEmail.trim(), {
+        redirectTo: window.location.origin,
+      });
+      setAuthMessage(error
+        ? `Could not send a password reset email: ${error.message}`
+        : "If an account exists for that email, you’ll receive a password reset link.");
+    } catch (error) {
+      setAuthMessage(`Could not request a password reset: ${error instanceof Error ? error.message : "unknown error"}`);
+    } finally {
+      setIsAuthBusy(false);
+    }
+  }
+
+  async function handlePasswordUpdateSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase) return;
+    if (authPassword !== passwordConfirmation) {
+      setAuthMessage("The passwords do not match.");
+      return;
+    }
+    setIsAuthBusy(true);
+    setAuthMessage("");
+    try {
+      const { error } = await supabase.auth.updateUser({ password: authPassword });
+      if (error) {
+        setAuthMessage(`Could not update your password: ${error.message}`);
+        return;
+      }
+      setAuthMode("signIn");
+      setAuthPassword("");
+      setPasswordConfirmation("");
+      setAuthMessage("Your password has been updated.");
+    } catch (error) {
+      setAuthMessage(`Could not update your password: ${error instanceof Error ? error.message : "unknown error"}`);
     } finally {
       setIsAuthBusy(false);
     }
@@ -1021,22 +1132,15 @@ function App() {
         </a>
         <div className="topbar-right">
           <button className="planner-back-button" type="button" onClick={() => setActivePlanner("home")}>All planners</button>
-          <button className="planner-back-button" type="button" onClick={openProfile}>Profile</button>
           {user ? (
-            <>
-              <span className="account-email" title={user.email ?? "Signed in"}>{user.email ?? "Signed in"}</span>
-              <span className="save-status">
-                <span className={`status-dot ${profileError ? "attention" : ""}`} />
-                {profileError ? "Sync needs attention" : !profileReady ? "Loading profile..." : isSavingProfile ? "Saving to profile..." : "Saved to profile"}
-              </span>
-              <button className="sign-out-button" type="button" onClick={handleSignOut} disabled={isAuthBusy || editingSavedPlanId !== null}>Sign out</button>
-            </>
+            <span className="save-status">
+              <span className={`status-dot ${profileError ? "attention" : ""}`} />
+              {profileError ? "Sync needs attention" : !profileReady ? "Loading profile..." : isSavingProfile ? "Saving to profile..." : "Saved to profile"}
+            </span>
           ) : (
-            <>
-              <span className="save-status"><span className={`status-dot ${storageMessage ? "attention" : ""}`} />{storageMessage ? "Storage needs attention" : "Saved on this device"}</span>
-              <span className="avatar" aria-hidden="true">E</span>
-            </>
+            <span className="save-status"><span className={`status-dot ${storageMessage ? "attention" : ""}`} />{storageMessage ? "Storage needs attention" : "Saved on this device"}</span>
           )}
+          {profileMenu}
         </div>
       </header>
 
@@ -1049,60 +1153,6 @@ function App() {
           </div>
           <div className="plan-badge"><span>✦</span> Your event plan</div>
         </section>
-
-        {!profileStorageConfigured && (
-          <section className="profile-panel profile-setup">
-            <h2>Save plans to your profile</h2>
-            <p>Cloud profiles are not configured yet. Add your Supabase project URL and publishable key to <code>.env.local</code>, then apply the included database migration.</p>
-          </section>
-        )}
-        {profileStorageConfigured && !authReady && (
-          <p className="profile-message" role="status">Checking your profile session...</p>
-        )}
-        {profileStorageConfigured && authReady && !user && (
-          <form className="profile-panel" onSubmit={handleAuthSubmit}>
-            <div className="profile-copy">
-              <h2>{authMode === "signIn" ? "Sign in to your profile" : "Create your profile"}</h2>
-              <p>Your budget plan will be available when you sign in on another device.</p>
-            </div>
-            <div className="profile-fields">
-              <label className="auth-field">
-                <span>Email</span>
-                <input type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} required />
-              </label>
-              <label className="auth-field">
-                <span>Password</span>
-                <input type="password" autoComplete={authMode === "signUp" ? "new-password" : "current-password"} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} required />
-              </label>
-              <div className="auth-actions">
-                <button className="profile-submit" type="submit" disabled={isAuthBusy || editingSavedPlanId !== null}>
-                  {isAuthBusy ? "Please wait..." : authMode === "signIn" ? "Sign in" : "Create account"}
-                </button>
-                <button
-                  className="profile-mode-button"
-                  type="button"
-                  onClick={() => {
-                    setAuthMode(authMode === "signIn" ? "signUp" : "signIn");
-                    setAuthMessage("");
-                  }}
-                  disabled={isAuthBusy || editingSavedPlanId !== null}
-                >
-                  {authMode === "signIn" ? "Create an account" : "I already have an account"}
-                </button>
-              </div>
-            </div>
-            {authMessage && <p className="profile-message" role="status">{authMessage}</p>}
-          </form>
-        )}
-        {profileStorageConfigured && user && (
-          <section className="profile-panel profile-connected">
-            <strong>Profile connected</strong>
-            <span>{profileError ? "Profile sync needs attention; changes are saved on this device until it is resolved." : profileReady ? "Your current plan is saved to your account and will sync across devices." : "Loading your saved plan..."}</span>
-            {profileError && <p className="profile-message profile-error" role="alert">{profileError}</p>}
-            {storageMessage && <p className="profile-message profile-error" role="alert">{storageMessage}</p>}
-            {authMessage && <p className="profile-message" role="status">{authMessage}</p>}
-          </section>
-        )}
 
         <section className="panel saved-plans-panel">
           <div className="saved-plans-heading">
@@ -1402,6 +1452,7 @@ function App() {
         {storageMessage && <p className="storage-warning" role="status">{storageMessage}</p>}
       </main>
       <footer className="page-footer"><span>Made for moments that matter</span><span>✦</span><span>Event Budget Planner</span></footer>
+      <HelpChatbot />
       {isSavePlanDialogOpen && (
         <div className="save-plan-backdrop">
           <form
